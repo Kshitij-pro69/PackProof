@@ -15,7 +15,7 @@ CLAIMS = {
     "claim_wholegrain": ["en:whole-grain", "en:100-whole-grain"],
 }
 ALL_TAGS = [tag for tags in CLAIMS.values() for tag in tags]
-NUTRIENTS = ["sugars", "fat", "saturated-fat", "proteins", "carbohydrates", "energy-kcal", "salt", "fiber"]
+NUTRIENTS = ["sugars", "fat", "saturated-fat", "proteins", "carbohydrates", "polyols", "energy-kcal", "salt", "fiber"]
 EU_TAGS = [
     "en:austria", "en:belgium", "en:bulgaria", "en:croatia", "en:cyprus",
     "en:czech-republic", "en:czechia", "en:denmark", "en:estonia", "en:finland",

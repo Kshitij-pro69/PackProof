@@ -13,6 +13,8 @@ def _base(**overrides) -> dict:
         "fat": None,
         "proteins": None,
         "carbohydrates": None,
+        "polyols": None,
+        "fiber": None,
         "energy_kcal": None,
     }
     prod.update(overrides)
@@ -146,3 +148,38 @@ def test_us_region_note_and_keyword_fallback():
     assert "US rules measure per serving" in by_claim["low_sugar"]["rule"]
     assert by_claim["no_added_sugar"]["verdict"] == "does_not_match"
     assert by_claim["no_added_sugar"]["evidence"] == "honey"
+
+
+def test_polyols_gum_not_inconsistent():
+    res = check_product(_base(
+        labels_tags=["en:no-sugar"],
+        sugars=0.0,
+        fat=0.0,
+        proteins=0.0,
+        carbohydrates=60.0,
+        polyols=55.0,
+        energy_kcal=135.0,
+    ))
+    assert res[0]["verdict"] == "matches"
+
+
+def test_colouring_concentrate_not_flagged():
+    res = check_product(_base(
+        labels_tags=["en:no-added-sugar"],
+        ingredients_tags=["en:apple", "en:concentrated-black-carrot-juice"],
+    ))
+    assert res[0]["verdict"] == "matches"
+
+
+def test_wholegrain_html_and_colon_brackets_cleaned():
+    html_res = check_product(_base(
+        labels_tags=["en:whole-grain"],
+        ingredients_text='<span class="allergen">Wheat flour</span>, sugar',
+    ))
+    assert html_res[0]["verdict"] == "does_not_match"
+
+    colon_res = check_product(_base(
+        labels_tags=["en:whole-grain"],
+        ingredients_text="Bagel half: (organic wheat flour, water)",
+    ))
+    assert colon_res[0]["verdict"] == "does_not_match"

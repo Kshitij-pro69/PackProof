@@ -16,6 +16,11 @@ NEVER_TAGS = {
     "en:beetroot-juice", "en:carrot-juice", "en:contains-naturally-occurring-sugars",
 }
 
+COLOURING_TERMS = (
+    "carrot", "beetroot", "beet", "radish",
+    "sweet-potato", "purple-potato", "spirulina",
+)
+
 FLAG_KEYWORDS = [
     "sugar", "cane sugar", "brown sugar", "invert sugar", "caramelised sugar", "caramelized sugar",
     "glucose", "glucose syrup", "fructose", "glucose fructose syrup", "dextrose", "sucrose",
@@ -41,6 +46,10 @@ NEVER_KEYWORDS = [
     "lemon juice", "lime juice", "concentrated lemon juice",
     "lemon juice from concentrate", "black carrot juice", "beetroot juice", "carrot juice",
 ]
+
+
+def is_never_tag(tag: str) -> bool:
+    return tag in NEVER_TAGS or any(term in tag for term in COLOURING_TERMS)
 
 
 def is_juice_concentrate_tag(tag: str) -> bool:

@@ -31,6 +31,8 @@ for r in df.itertuples(index=False):
         "fat": _num(r.fat_100g),
         "proteins": _num(r.proteins_100g),
         "carbohydrates": _num(r.carbohydrates_100g),
+        "polyols": _num(r.polyols_100g),
+        "fiber": _num(r.fiber_100g),
         "energy_kcal": _num(r.energy_kcal_100g),
     }
     for v in check_product(product):

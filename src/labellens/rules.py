@@ -1,9 +1,10 @@
+import html
 import re
 from .claims import detect_claims
 from .sugar_terms import (
     FLAG_KEYWORDS, FLAG_TAGS,
-    JUICE_CONCENTRATE_KEYWORDS, is_juice_concentrate_tag,
-    NEVER_KEYWORDS, NEVER_TAGS,
+    JUICE_CONCENTRATE_KEYWORDS, is_juice_concentrate_tag, is_never_tag,
+    NEVER_KEYWORDS,
     NOTE_KEYWORDS, NOTE_TAGS,
 )
 
@@ -21,6 +22,11 @@ WHOLE_GRAIN_TERMS = [
 ]
 
 
+def clean_ingredients(text: str) -> str:
+    no_html = re.sub(r"<[^>]+>", " ", text or "")
+    return re.sub(r"\s+", " ", html.unescape(no_html)).strip()
+
+
 def _has_inconsistent_energy(product: dict) -> str | None:
     kcal = product.get("energy_kcal")
     if kcal is not None and kcal > 900:
@@ -29,7 +35,9 @@ def _has_inconsistent_energy(product: dict) -> str | None:
     c = product.get("carbohydrates")
     f = product.get("fat")
     if kcal is not None and p is not None and c is not None and f is not None:
-        calc = 4 * p + 4 * c + 9 * f
+        polyols = product.get("polyols") if product.get("polyols") is not None else 0.0
+        fiber = product.get("fiber") if product.get("fiber") is not None else 0.0
+        calc = 4 * p + 4 * (c - polyols) + 2.4 * polyols + 9 * f + 2 * fiber
         diff = abs(kcal - calc)
         if diff > 20 and (kcal <= 0 or diff > 0.35 * kcal):
             return f"energy_kcal={kcal} vs macro estimate {calc:.1f}"
@@ -48,7 +56,7 @@ def _check_no_added_sugar(product: dict) -> dict:
     rule = "No added sugars, syrups, honey, or non-juice-category juice concentrates"
 
     if tags:
-        active = [t for t in tags if t not in NEVER_TAGS]
+        active = [t for t in tags if not is_never_tag(t)]
         flagged = [t for t in active if t in FLAG_TAGS]
         if flagged:
             return {"claim": "no_added_sugar", "verdict": "does_not_match", "rule": rule, "evidence": flagged[0], "source": EU_SOURCE}
@@ -61,7 +69,7 @@ def _check_no_added_sugar(product: dict) -> dict:
             return {"claim": "no_added_sugar", "verdict": "worth_knowing", "rule": rule, "evidence": noted[0], "source": EU_SOURCE}
         return {"claim": "no_added_sugar", "verdict": "matches", "rule": rule, "evidence": "No added-sugar ingredients found", "source": EU_SOURCE}
 
-    text = (product.get("ingredients_text") or "").strip()
+    text = clean_ingredients(product.get("ingredients_text") or "")
     if not text:
         return {"claim": "no_added_sugar", "verdict": "cannot_check", "rule": rule, "evidence": "Missing ingredients", "source": EU_SOURCE}
 
@@ -84,11 +92,14 @@ def _check_no_added_sugar(product: dict) -> dict:
 
 
 def _check_wholegrain(product: dict) -> dict:
-    text = (product.get("ingredients_text") or "").strip()
+    text = clean_ingredients(product.get("ingredients_text") or "")
     rule = "First ingredient should not be a refined flour without a whole-grain term"
     if not text:
         return {"claim": "wholegrain", "verdict": "cannot_check", "rule": rule, "evidence": "Missing ingredients", "source": WHOLEGRAIN_SOURCE}
     first = text.split(",")[0].strip()
+    if ":" in first:
+        first = first.split(":", 1)[1].strip()
+    first = re.sub(r"[()\[\]{}]", "", first).strip()
     has_refined = any(re.search(rf"\b{re.escape(t)}\b", first.lower()) for t in REFINED_FLOUR_TERMS)
     has_whole = any(re.search(rf"\b{re.escape(t)}\b", first.lower()) for t in WHOLE_GRAIN_TERMS)
     verdict = "does_not_match" if (has_refined and not has_whole) else "matches"
