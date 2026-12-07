@@ -49,10 +49,23 @@ VERDICT_LABELS = {
 }
 
 
-def format_verdicts(verdicts: list[dict]) -> list[list[str]]:
+def _format_other_labels(labels_tags: list[str]) -> str:
+    if not labels_tags:
+        return ""
+    readable = [t.removeprefix("en:").replace("-", " ") for t in labels_tags]
+    return "\n\nOther labels on this product (not checked): " + ", ".join(readable)
+
+
+def format_verdicts(verdicts: list[dict], labels_tags: list[str] | None = None):
     if not verdicts:
-        return [["No tracked claims detected", "—", "—", "—"]]
-    return [
+        msg = (
+            "This product makes none of the claims LabelLens checks "
+            "(no added sugar, sugar-free, low sugar, low fat, fat-free, "
+            "high protein, source of protein, wholegrain)."
+            + _format_other_labels(labels_tags or [])
+        )
+        return gr.update(value=[], visible=False), gr.update(value=msg, visible=True)
+    rows = [
         [
             CLAIM_LABELS.get(v["claim"], v["claim"]),
             VERDICT_LABELS.get(v["verdict"], v["verdict"]),
@@ -61,12 +74,13 @@ def format_verdicts(verdicts: list[dict]) -> list[list[str]]:
         ]
         for v in verdicts
     ]
+    return gr.update(value=rows, visible=True), gr.update(value="", visible=False)
 
 
 def check_barcode(barcode: str):
     data, err = fetch_product(barcode)
     if err:
-        return err, None, [], []
+        return err, None, [], gr.update(value=[], visible=False), gr.update(value="", visible=False)
     product = data["product"]
     name = product.get("product_name") or product.get("product_name_en") or "Unknown product"
     image_url = product.get("image_front_url") or product.get("image_url")
@@ -75,8 +89,9 @@ def check_barcode(barcode: str):
         [label, nutr.get(key) if nutr.get(key) is not None else "—"]
         for label, key in NUTRIENT_ROWS
     ]
-    verdicts = format_verdicts(check_product(to_product_dict(data)))
-    return f"### {name}", image_url, nutr_rows, verdicts
+    pdict = to_product_dict(data)
+    verdicts_upd, msg_upd = format_verdicts(check_product(pdict), pdict["labels_tags"])
+    return f"### {name}", image_url, nutr_rows, verdicts_upd, msg_upd
 
 
 def check_pasted_label(
@@ -103,7 +118,7 @@ def check_pasted_label(
         "polyols": polyols,
         "fiber": fiber,
     }
-    return format_verdicts(check_product(product))
+    return format_verdicts(check_product(product), product["labels_tags"])
 
 
 with gr.Blocks(title="PackProof") as demo:
@@ -118,13 +133,14 @@ with gr.Blocks(title="PackProof") as demo:
         barcode_verdicts_out = gr.Dataframe(
             headers=["Claim", "Verdict", "Why", "Source"], interactive=False,
         )
+        barcode_msg_out = gr.Markdown(visible=False)
         check_btn.click(
             check_barcode, inputs=barcode_in,
-            outputs=[title_out, img_out, nutr_out, barcode_verdicts_out],
+            outputs=[title_out, img_out, nutr_out, barcode_verdicts_out, barcode_msg_out],
         )
         barcode_in.submit(
             check_barcode, inputs=barcode_in,
-            outputs=[title_out, img_out, nutr_out, barcode_verdicts_out],
+            outputs=[title_out, img_out, nutr_out, barcode_verdicts_out, barcode_msg_out],
         )
 
     with gr.Tab("Paste a label"):
@@ -146,10 +162,11 @@ with gr.Blocks(title="PackProof") as demo:
         paste_verdicts_out = gr.Dataframe(
             headers=["Claim", "Verdict", "Why", "Source"], interactive=False,
         )
+        paste_msg_out = gr.Markdown(visible=False)
         paste_btn.click(
             check_pasted_label,
             inputs=[ing_in, sugars_in, fat_in, proteins_in, carbs_in, kcal_in, polyols_in, fiber_in, claims_in, drink_in, juice_in],
-            outputs=paste_verdicts_out,
+            outputs=[paste_verdicts_out, paste_msg_out],
         )
 
     gr.Markdown(
