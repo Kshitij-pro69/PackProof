@@ -70,7 +70,7 @@ def main() -> None:
     records = []
     seen_texts: set[str] = set()
     eligible_count = 0
-    reader = con.sql(query).fetch_arrow_reader(batch_size=25_000)
+    reader = con.sql(query).to_arrow_reader(batch_size=25_000)
     pbar = tqdm(unit="prod", desc="Parsing eligible products")
     for batch in reader:
         cols = {name: batch.column(name).to_pylist() for name in batch.schema.names}
@@ -126,8 +126,8 @@ def main() -> None:
     df.iloc[n_train + n_val :].to_parquet(OUT_DIR / "test.parquet", index=False)
 
     print(f"Saved {n:,} rows to {OUT_ALL} (train={n_train:,}, val={n_val:,}, test={n - n_train - n_val:,})")
-    print("\nTop 10 coarse categories:")
-    print(df["coarse_category"].value_counts().head(10).to_string())
+    print("\nCoarse category counts:")
+    print(df["coarse_category"].value_counts().to_string())
 
 
 if __name__ == "__main__":

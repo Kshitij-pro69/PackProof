@@ -24,17 +24,17 @@ TARGETS = [
     ("proteins", "proteins_100g"),
     ("energy_kcal", "energy_kcal_100g"),
 ]
+OBJECTIVES = ["regression", "regression_l1", "huber"]
 
-LGB_PARAMS = {
-    "objective": "regression",
+BASE_PARAMS = {
     "metric": "l1",
-    "learning_rate": 0.08,
-    "num_leaves": 63,
+    "learning_rate": 0.1,
+    "num_leaves": 31,
     "max_bin": 63,
-    "min_child_samples": 50,
+    "min_child_samples": 100,
     "subsample": 0.8,
     "subsample_freq": 1,
-    "colsample_bytree": 0.15,
+    "colsample_bytree": 0.05,
     "n_jobs": -1,
     "seed": 42,
     "verbose": -1,
@@ -54,7 +54,7 @@ def main() -> None:
     val_df = pd.read_parquet(DATA_DIR / "val.parquet")
     test_df = pd.read_parquet(DATA_DIR / "test.parquet")
 
-    print(f"Building features (train={len(train_df):,}, val={len(val_df):,}, test={len(test_df):,})...")
+    print(f"Building features (train={len(train_df):,}, val={len(val_df):,}, test={len(test_df):,})...", flush=True)
     X_train = build_features(train_df)
     X_val = build_features(val_df)
     X_test = build_features(test_df)
@@ -62,68 +62,98 @@ def main() -> None:
     mlflow.set_tracking_uri(Path("mlruns").resolve().as_uri())
     mlflow.set_experiment("nutrient_estimator")
 
+    val_rows = []
     summary_rows = []
     sugars_booster = None
     sugars_pred = None
     sugars_base = None
 
-    with mlflow.start_run(run_name="lgbm_nutrient_v1"):
-        mlflow.log_params(LGB_PARAMS)
-        mlflow.log_param("n_train", len(train_df))
-        mlflow.log_param("n_val", len(val_df))
-        mlflow.log_param("n_test", len(test_df))
+    for name, col in TARGETS:
+        y_train = train_df[col].to_numpy(dtype=np.float32)
+        y_val = val_df[col].to_numpy(dtype=np.float32)
+        y_test = test_df[col].to_numpy(dtype=np.float32)
+        hi = 900.0 if name == "energy_kcal" else 100.0
 
-        for name, col in TARGETS:
-            y_train = train_df[col].to_numpy(dtype=np.float32)
-            y_val = val_df[col].to_numpy(dtype=np.float32)
-            y_test = test_df[col].to_numpy(dtype=np.float32)
+        cat_med = train_df.groupby("coarse_category")[col].median()
+        global_med = float(train_df[col].median())
+        base_pred = test_df["coarse_category"].map(cat_med).fillna(global_med).to_numpy(dtype=np.float32)
+        base_mae, base_medae = _metrics(y_test, base_pred)
 
-            # Baseline: median per coarse_category from train.
-            cat_med = train_df.groupby("coarse_category")[col].median()
-            global_med = float(train_df[col].median())
-            base_pred = test_df["coarse_category"].map(cat_med).fillna(global_med).to_numpy(dtype=np.float32)
-            base_mae, base_medae = _metrics(y_test, base_pred)
+        dtrain = lgb.Dataset(X_train, label=y_train, free_raw_data=False)
+        dval = lgb.Dataset(X_val, label=y_val, reference=dtrain, free_raw_data=False)
 
-            print(f"\nTraining LightGBM for {name}...", flush=True)
-            dtrain = lgb.Dataset(X_train, label=y_train, free_raw_data=False)
-            dval = lgb.Dataset(X_val, label=y_val, reference=dtrain, free_raw_data=False)
-            booster = lgb.train(
-                LGB_PARAMS,
-                dtrain,
-                num_boost_round=600,
-                valid_sets=[dval],
-                callbacks=[lgb.early_stopping(30, verbose=False), lgb.log_evaluation(100)],
-            )
+        best_val_mae = float("inf")
+        best_obj = None
+        best_booster = None
+        obj_val_maes: dict[str, float] = {}
 
-            pred = np.clip(booster.predict(X_test, num_iteration=booster.best_iteration), 0.0, 900.0 if name == "energy_kcal" else 100.0)
-            mae, medae = _metrics(y_test, pred)
+        for obj in OBJECTIVES:
+            params = {**BASE_PARAMS, "objective": obj}
+            print(f"\nTraining {name} [{obj}]...", flush=True)
+            with mlflow.start_run(run_name=f"{name}_{obj}"):
+                mlflow.log_params(params)
+                mlflow.log_param("target", name)
+                mlflow.log_param("n_train", len(train_df))
+                mlflow.log_param("n_val", len(val_df))
+                mlflow.log_param("n_test", len(test_df))
 
-            model_path = MODEL_DIR / f"{name}.txt"
-            booster.save_model(str(model_path))
+                booster = lgb.train(
+                    params,
+                    dtrain,
+                    num_boost_round=5000,
+                    valid_sets=[dval],
+                    callbacks=[lgb.early_stopping(100, verbose=False), lgb.log_evaluation(250)],
+                )
+                val_pred = np.clip(booster.predict(X_val, num_iteration=booster.best_iteration), 0.0, hi)
+                val_mae, val_medae = _metrics(y_val, val_pred)
+                test_pred = np.clip(booster.predict(X_test, num_iteration=booster.best_iteration), 0.0, hi)
+                test_mae, test_medae = _metrics(y_test, test_pred)
 
-            mlflow.log_metrics({
-                f"{name}_test_mae": mae,
-                f"{name}_test_medae": medae,
-                f"{name}_baseline_mae": base_mae,
-                f"{name}_baseline_medae": base_medae,
-                f"{name}_best_iter": booster.best_iteration,
-            })
+                mlflow.log_metrics({
+                    "val_mae": val_mae,
+                    "val_medae": val_medae,
+                    "test_mae": test_mae,
+                    "test_medae": test_medae,
+                    "baseline_test_mae": base_mae,
+                    "best_iter": booster.best_iteration,
+                })
 
-            summary_rows.append({
-                "target": name,
-                "model_mae": round(mae, 2),
-                "base_mae": round(base_mae, 2),
-                "model_medae": round(medae, 2),
-                "base_medae": round(base_medae, 2),
-                "best_iter": booster.best_iteration,
-            })
+            obj_val_maes[obj] = round(val_mae, 3)
+            if val_mae < best_val_mae:
+                best_val_mae = val_mae
+                best_obj = obj
+                best_booster = booster
 
-            if name == "sugars":
-                sugars_booster = booster
-                sugars_pred = pred
-                sugars_base = base_pred
+        val_rows.append({
+            "target": name,
+            **obj_val_maes,
+            "best_obj": best_obj,
+            "best_iter": best_booster.best_iteration,
+        })
 
-    print("\n=== Test MAE & Median AE: LightGBM vs Coarse-Category Median Baseline ===")
+        pred = np.clip(best_booster.predict(X_test, num_iteration=best_booster.best_iteration), 0.0, hi)
+        mae, medae = _metrics(y_test, pred)
+        best_booster.save_model(str(MODEL_DIR / f"{name}.txt"))
+
+        summary_rows.append({
+            "target": name,
+            "best_obj": best_obj,
+            "model_mae": round(mae, 2),
+            "base_mae": round(base_mae, 2),
+            "model_medae": round(medae, 2),
+            "base_medae": round(base_medae, 2),
+            "best_iter": best_booster.best_iteration,
+        })
+
+        if name == "sugars":
+            sugars_booster = best_booster
+            sugars_pred = pred
+            sugars_base = base_pred
+
+    print("\n=== Validation MAE per Objective ===")
+    print(pd.DataFrame(val_rows).to_string(index=False))
+
+    print("\n=== Test MAE & Median AE: Best LightGBM vs Coarse-Category Median Baseline ===")
     print(pd.DataFrame(summary_rows).to_string(index=False))
 
     print("\n=== Sugars Test MAE per Coarse Category ===")
