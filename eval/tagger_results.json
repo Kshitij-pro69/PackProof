@@ -1,0 +1,176 @@
+{
+  "A_clean": {
+    "train_minutes": 24.6,
+    "val": {
+      "macro_f1": 0.9046238240145137,
+      "per_class": {
+        "added_sugar": 0.9313,
+        "juice_concentrate": 0.9333,
+        "debatable_sugar": 0.8941,
+        "sweetener": 0.8585,
+        "refined_flour": 0.832,
+        "whole_grain": 0.8954,
+        "other": 0.9877
+      },
+      "per_lang": {
+        "fr": 0.9230304443268414,
+        "en": 0.926132092887199,
+        "es": 0.9161288092472761,
+        "de": 0.8549212531354078,
+        "it": 0.941213749443563,
+        "nl": 0.7475304597914272
+      }
+    },
+    "val_noisy": {
+      "macro_f1": 0.7738848771024658,
+      "per_class": {
+        "added_sugar": 0.8224,
+        "juice_concentrate": 0.6927,
+        "debatable_sugar": 0.8095,
+        "sweetener": 0.6383,
+        "refined_flour": 0.7278,
+        "whole_grain": 0.7523,
+        "other": 0.9742
+      },
+      "per_lang": {
+        "fr": 0.8009405677621263,
+        "en": 0.7655321670992797,
+        "es": 0.7354442288894516,
+        "de": 0.7000539554171106,
+        "it": 0.8543951268975579,
+        "nl": 0.6385404110756224
+      }
+    },
+    "test": {
+      "macro_f1": 0.9198422172252052,
+      "per_class": {
+        "added_sugar": 0.9129,
+        "juice_concentrate": 0.9116,
+        "debatable_sugar": 0.9333,
+        "sweetener": 0.9014,
+        "refined_flour": 0.8444,
+        "whole_grain": 0.9465,
+        "other": 0.9887
+      },
+      "per_lang": {
+        "fr": 0.9408716585137685,
+        "en": 0.9262098785592178,
+        "es": 0.8942274827709705,
+        "de": 0.8596649945244556,
+        "it": 0.9664774946654141,
+        "nl": 0.779779498006099
+      }
+    },
+    "test_noisy": {
+      "macro_f1": 0.8003721820252331,
+      "per_class": {
+        "added_sugar": 0.8211,
+        "juice_concentrate": 0.7766,
+        "debatable_sugar": 0.8049,
+        "sweetener": 0.7692,
+        "refined_flour": 0.6809,
+        "whole_grain": 0.7736,
+        "other": 0.9763
+      },
+      "per_lang": {
+        "fr": 0.8127323032588215,
+        "en": 0.8034161231326807,
+        "es": 0.8404181100284995,
+        "de": 0.7139484200939031,
+        "it": 0.7666779127305443,
+        "nl": 0.781120048453692
+      }
+    }
+  },
+  "B_noise_aug": {
+    "train_minutes": 25.2,
+    "val": {
+      "macro_f1": 0.8859200515354555,
+      "per_class": {
+        "added_sugar": 0.9225,
+        "juice_concentrate": 0.8789,
+        "debatable_sugar": 0.8706,
+        "sweetener": 0.8186,
+        "refined_flour": 0.8216,
+        "whole_grain": 0.9038,
+        "other": 0.9854
+      },
+      "per_lang": {
+        "fr": 0.9272809067493991,
+        "en": 0.8908947967894602,
+        "es": 0.8948169329388218,
+        "de": 0.843199219344034,
+        "it": 0.8653651652669371,
+        "nl": 0.7327965572022624
+      }
+    },
+    "val_noisy": {
+      "macro_f1": 0.7937564012241566,
+      "per_class": {
+        "added_sugar": 0.8291,
+        "juice_concentrate": 0.7967,
+        "debatable_sugar": 0.7021,
+        "sweetener": 0.67,
+        "refined_flour": 0.7467,
+        "whole_grain": 0.8376,
+        "other": 0.9741
+      },
+      "per_lang": {
+        "fr": 0.8390200131189862,
+        "en": 0.753782074995443,
+        "es": 0.8072220433078746,
+        "de": 0.7046335383043748,
+        "it": 0.8308106155211548,
+        "nl": 0.7117156502328292
+      }
+    },
+    "test": {
+      "macro_f1": 0.8937762096924684,
+      "per_class": {
+        "added_sugar": 0.913,
+        "juice_concentrate": 0.8571,
+        "debatable_sugar": 0.9111,
+        "sweetener": 0.8304,
+        "refined_flour": 0.813,
+        "whole_grain": 0.9465,
+        "other": 0.9853
+      },
+      "per_lang": {
+        "fr": 0.9182443644607584,
+        "en": 0.8878494533725102,
+        "es": 0.8746471460227877,
+        "de": 0.848205139566744,
+        "it": 0.9380534110419168,
+        "nl": 0.7690487540956316
+      }
+    },
+    "test_noisy": {
+      "macro_f1": 0.8232423839761865,
+      "per_class": {
+        "added_sugar": 0.8455,
+        "juice_concentrate": 0.7984,
+        "debatable_sugar": 0.8506,
+        "sweetener": 0.7349,
+        "refined_flour": 0.7139,
+        "whole_grain": 0.8426,
+        "other": 0.9769
+      },
+      "per_lang": {
+        "fr": 0.8738438153617735,
+        "en": 0.8388268745205186,
+        "es": 0.7978362901406829,
+        "de": 0.7179741577548852,
+        "it": 0.859206555615175,
+        "nl": 0.6486215538847118
+      }
+    }
+  },
+  "best_run": "B_noise_aug",
+  "int8_onnx": {
+    "size_mb": 278.8,
+    "fp32_size_mb": 1112.4,
+    "test_macro_f1": 0.8942957416090048,
+    "test_noisy_macro_f1": 0.8068066208189167,
+    "ms_per_item_cpu": 14.71
+  }
+}

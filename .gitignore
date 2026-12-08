@@ -228,3 +228,5 @@ data/
 mlruns/
 .env
 
+models/
+models/tagger/
