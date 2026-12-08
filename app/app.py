@@ -5,6 +5,7 @@ import gradio as gr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.labellens import check_product, fetch_product, to_product_dict
+from src.labellens.tagger import classify_items, split_ingredients
 
 NUTRIENT_ROWS = [
     ("Energy (kcal)", "energy-kcal_100g"),
@@ -118,7 +119,10 @@ def check_pasted_label(
         "polyols": polyols,
         "fiber": fiber,
     }
-    return format_verdicts(check_product(product), product["labels_tags"])
+    verdicts_upd, msg_upd = format_verdicts(check_product(product), product["labels_tags"])
+    tagged = classify_items(split_ingredients(ingredients_text or ""))
+    ing_rows = [[it["position"], it["text"], it["label"], f"{it['confidence']:.2f}"] for it in tagged]
+    return verdicts_upd, msg_upd, ing_rows
 
 
 with gr.Blocks(title="PackProof") as demo:
@@ -163,10 +167,15 @@ with gr.Blocks(title="PackProof") as demo:
             headers=["Claim", "Verdict", "Why", "Source"], interactive=False,
         )
         paste_msg_out = gr.Markdown(visible=False)
+        paste_ing_out = gr.Dataframe(
+            headers=["Pos", "Ingredient", "Class", "Confidence"],
+            interactive=False,
+            label="Detected Ingredients",
+        )
         paste_btn.click(
             check_pasted_label,
             inputs=[ing_in, sugars_in, fat_in, proteins_in, carbs_in, kcal_in, polyols_in, fiber_in, claims_in, drink_in, juice_in],
-            outputs=[paste_verdicts_out, paste_msg_out],
+            outputs=[paste_verdicts_out, paste_msg_out, paste_ing_out],
         )
 
     gr.Markdown(

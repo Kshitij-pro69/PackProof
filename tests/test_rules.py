@@ -147,7 +147,7 @@ def test_us_region_note_and_keyword_fallback():
     by_claim = {r["claim"]: r for r in res}
     assert "US rules measure per serving" in by_claim["low_sugar"]["rule"]
     assert by_claim["no_added_sugar"]["verdict"] == "does_not_match"
-    assert by_claim["no_added_sugar"]["evidence"] == "honey"
+    assert "honey" in by_claim["no_added_sugar"]["evidence"].lower()
 
 
 def test_polyols_gum_not_inconsistent():
@@ -183,3 +183,86 @@ def test_wholegrain_html_and_colon_brackets_cleaned():
         ingredients_text="Bagel half: (organic wheat flour, water)",
     ))
     assert colon_res[0]["verdict"] == "does_not_match"
+
+
+def test_lemon_and_lime_concentrates_not_flagged():
+    for tag in ("en:lime-juice-concentrate", "en:carbonated-water-lemon-juice-from-concentrate"):
+        res = check_product(_base(
+            labels_tags=["en:no-added-sugar"],
+            ingredients_tags=["en:water", tag],
+        ))
+        assert res[0]["verdict"] == "matches"
+
+
+def test_disclaimer_and_negation_phrases_not_flagged():
+    for text in (
+        "Apples, Contient des sucres naturellement présents",
+        "Contient des sucres naturellement présents",
+        "Apples, sans sucres ajoutés",
+        "sans sucres ajoutés",
+    ):
+        res = check_product(_base(
+            labels_tags=["en:no-added-sugar"],
+            ingredients_text=text,
+        ))
+        assert res[0]["verdict"] == "matches"
+
+
+def test_pineapple_syrup_barcode_path_flagged():
+    res = check_product(_base(
+        labels_tags=["en:no-added-sugar"],
+        ingredients_tags=["en:oats", "en:pineapple-syrup"],
+    ))
+    assert res[0]["verdict"] == "does_not_match"
+
+
+def test_caramel_worth_knowing_and_lemon_polydextrose_ignored():
+    caramel = check_product(_base(
+        labels_tags=["en:no-added-sugar"],
+        ingredients_text="Water, plain caramel",
+    ))
+    assert caramel[0]["verdict"] == "worth_knowing"
+
+    lemon = check_product(_base(
+        labels_tags=["en:no-added-sugar"],
+        ingredients_text="Água, sumo de limão concentrado",
+    ))
+    assert lemon[0]["verdict"] == "matches"
+
+    poly = check_product(_base(
+        labels_tags=["en:no-added-sugar"],
+        ingredients_text="Whey protein, Polydextrosesirup",
+    ))
+    assert poly[0]["verdict"] == "matches"
+
+
+def test_final_tagger_fixes_drops_never_flag_and_beverage_concentrate():
+    for text in (
+        "Milk, Restlaktosegehalt",
+        "Oats, kann Spuren von Rohrzucker enthalten",
+        "Beef, Rinderfleischfondkonzentrat",
+        "Hazelnuts, poudre de lactosérum sucré",
+    ):
+        res = check_product(_base(
+            labels_tags=["en:no-added-sugar"],
+            ingredients_text=text,
+        ))
+        assert res[0]["verdict"] == "matches", f"unexpected flag for: {text}"
+
+    bev_paste = check_product(_base(
+        labels_tags=["en:no-added-sugar"],
+        ingredients_text="Water, apple juice concentrate",
+        categories_tags=["en:beverages"],
+        is_beverage=True,
+    ))
+    assert bev_paste[0]["verdict"] == "worth_knowing"
+    assert "juice concentrate in a drink" in bev_paste[0]["evidence"]
+
+    bev_barcode = check_product(_base(
+        labels_tags=["en:no-added-sugar"],
+        ingredients_tags=["en:water", "en:concentrated-apple-juice"],
+        categories_tags=["en:beverages"],
+        is_beverage=True,
+    ))
+    assert bev_barcode[0]["verdict"] == "worth_knowing"
+    assert "juice concentrate in a drink" in bev_barcode[0]["evidence"]

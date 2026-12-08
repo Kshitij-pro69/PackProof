@@ -5,8 +5,14 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.labellens.baseline import keyword_classify
 from src.labellens.ocr_noise import add_ocr_noise
-from src.labellens.rules import check_product
-from src.labellens.tagger import classify_items, split_ingredients, tagger_available
+from src.labellens.rules import check_product, evaluate_no_added_sugar_tagged
+from src.labellens.tagger import (
+    classify_items,
+    get_dropped_count,
+    reset_dropped_count,
+    split_ingredients,
+    tagger_status,
+)
 
 SRC = "data/processed/claims.parquet"
 MAX_PER_CLAIM = 3000
@@ -36,23 +42,9 @@ def _score(ref: list[str], pred: list[str]) -> tuple[float, float, float]:
     return acc, prec, rec
 
 
-def _verdict_from_tagged(claim: str, tagged: list[dict], cats: list[str]) -> str:
-    if not tagged:
-        return "cannot_check"
-    if claim == "wholegrain":
-        return "does_not_match" if tagged[0]["label"] == "refined_flour" else "matches"
-    juice_cat = any("juice" in c or "nectar" in c for c in cats)
-    if any(it["label"] == "added_sugar" for it in tagged):
-        return "does_not_match"
-    if not juice_cat and any(it["label"] == "juice_concentrate" for it in tagged):
-        return "does_not_match"
-    if any(it["label"] == "debatable_sugar" for it in tagged):
-        return "worth_knowing"
-    return "matches"
-
-
-def _run_batch_verdicts(claim: str, texts: list[str], cats_list: list[list[str]], clf) -> list[str]:
-    # Batch all split items across products into one classifier call for speed.
+def _run_batch_verdicts(
+    claim: str, label_tag: str, texts: list[str], cats_list: list[list[str]], bev_list: list[bool], clf
+) -> list[str]:
     all_items: list[dict] = []
     spans: list[tuple[int, int]] = []
     for txt in texts:
@@ -62,14 +54,38 @@ def _run_batch_verdicts(claim: str, texts: list[str], cats_list: list[list[str]]
         spans.append((start, len(all_items)))
 
     tagged_all = clf(all_items) if all_items else []
-    return [
-        _verdict_from_tagged(claim, tagged_all[s:e], cats)
-        for (s, e), cats in zip(spans, cats_list)
-    ]
+    verdicts = []
+    for txt, (s, e), cats, is_bev in zip(texts, spans, cats_list, bev_list):
+        if claim == "no_added_sugar":
+            if not txt.strip():
+                verdicts.append("cannot_check")
+            elif s == e:
+                verdicts.append("matches")
+            else:
+                verdicts.append(
+                    evaluate_no_added_sugar_tagged(tagged_all[s:e], cats, is_beverage=is_bev)["verdict"]
+                )
+        else:
+            # Use a single-item precomputed classifier so check_product runs the exact hybrid rule.
+            first_res = tagged_all[s : s + 1]
+            prod = {
+                "labels_tags": [label_tag],
+                "ingredients_tags": [],
+                "ingredients_text": txt,
+                "categories_tags": cats,
+                "is_beverage": is_bev,
+                "region": "eu",
+            }
+            verdicts.append(check_product(prod, classifier=lambda _: first_res)[0]["verdict"])
+    return verdicts
 
 
 def main() -> None:
-    print(f"ONNX tagger available: {tagger_available()}")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
+    avail, reason = tagger_status()
+    print(f"ONNX tagger status: available={avail} ({reason})")
     df = pd.read_parquet(SRC)
     eu = df[df["region"] == "eu"]
 
@@ -88,19 +104,20 @@ def main() -> None:
         clean_texts = []
         noisy_texts = []
         cats_list = []
+        bev_list = []
 
         for i, r in enumerate(sub.itertuples(index=False)):
             ing_tags = list(r.ingredients_tags) if r.ingredients_tags is not None else []
             cats = list(r.categories_tags) if r.categories_tags is not None else []
             txt = "" if pd.isna(r.ingredients) else str(r.ingredients)
+            is_bev = bool(r.is_beverage)
 
-            # Reference uses ingredients_tags (and existing wholegrain text rule when tags exist).
             ref_prod = {
                 "labels_tags": [label_tag],
                 "ingredients_tags": ing_tags if ing_tags else ["en:placeholder"],
                 "ingredients_text": txt,
                 "categories_tags": cats,
-                "is_beverage": bool(r.is_beverage),
+                "is_beverage": is_bev,
                 "region": "eu",
             }
             ref_v = check_product(ref_prod)[0]["verdict"]
@@ -108,6 +125,7 @@ def main() -> None:
             clean_texts.append(txt)
             noisy_texts.append(add_ocr_noise(txt, rate=0.1, seed=SEED + i))
             cats_list.append(cats)
+            bev_list.append(is_bev)
 
         rows = []
         for mode, txts, clf in [
@@ -116,13 +134,16 @@ def main() -> None:
             ("keywords clean", clean_texts, _keyword_batch),
             ("keywords noisy", noisy_texts, _keyword_batch),
         ]:
-            preds = _run_batch_verdicts(claim, txts, cats_list, clf)
+            reset_dropped_count()
+            preds = _run_batch_verdicts(claim, label_tag, txts, cats_list, bev_list, clf)
+            dropped = get_dropped_count()
             acc, prec, rec = _score(ref_verdicts, preds)
             rows.append({
                 "mode": mode,
                 "accuracy": round(acc, 4),
                 "dnm_precision": round(prec, 4),
                 "dnm_recall": round(rec, 4),
+                "dropped_items": dropped,
             })
 
         print(f"\n=== {claim} (EU, n={len(sub):,}) ===")
