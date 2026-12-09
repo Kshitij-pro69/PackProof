@@ -1,0 +1,9 @@
+-r requirements.txt
+duckdb
+polars
+shap
+mlflow
+matplotlib
+pytest
+httpx
+orjson
