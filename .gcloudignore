@@ -1,0 +1,12 @@
+.gcloudignore
+.git
+.gitignore
+.venv/
+.venv_old/
+data/
+mlruns/
+notebooks/
+eval/
+models/
+**/__pycache__/
+.pytest_cache/

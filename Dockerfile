@@ -23,16 +23,16 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY src/ src/
 COPY app/ app/
-COPY models/nutrient/ models/nutrient/
 
 RUN useradd --create-home --shell /bin/bash appuser \
-    && mkdir -p /app/models/tagger /app/.paddlex \
+    && mkdir -p /app/models/tagger /app/models/nutrient /app/.paddlex \
     && chown -R appuser:appuser /app
 
 USER appuser
 
-# Pre-download the ONNX ingredient tagger and PaddleOCR mobile models at build time.
+# Pre-download both Hugging Face models and PaddleOCR mobile models at build time.
 RUN python -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='KshitijKadyan/packproof-ingredient-tagger', local_dir='/app/models/tagger')"
+RUN python -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='KshitijKadyan/packproof-nutrient-estimator', local_dir='/app/models/nutrient')"
 RUN python -c "import numpy as np; from src.labellens.ocr import ocr_text_with_status; img = np.full((120, 400, 3), 255, dtype=np.uint8); [ocr_text_with_status(img, lang=lg, model_size='mobile') for lg in ('en', 'latin')]"
 
 EXPOSE 8080

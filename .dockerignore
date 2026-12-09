@@ -4,7 +4,7 @@ data/
 mlruns/
 notebooks/
 eval/
-models/tagger/
+models/
 .git
 __pycache__
 *.pyc

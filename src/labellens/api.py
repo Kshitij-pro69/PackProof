@@ -229,6 +229,6 @@ async def api_ocr(
     }
 
 
-from app.app import demo  # noqa: E402
+from app.app import THEME, demo  # noqa: E402
 
-app = gr.mount_gradio_app(api, demo, path="/")
+app = gr.mount_gradio_app(api, demo, path="/", theme=THEME)
