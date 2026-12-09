@@ -5,6 +5,10 @@ import gradio as gr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.labellens import check_product, fetch_product, to_product_dict
+from src.labellens.barcode import read_barcode
+from src.labellens.claim_detector import detect_claims_from_text
+from src.labellens.nutrition_parser import parse_nutrition
+from src.labellens.ocr import ocr_text_with_status
 from src.labellens.tagger import classify_items, split_ingredients
 
 NUTRIENT_ROWS = [
@@ -125,8 +129,97 @@ def check_pasted_label(
     return verdicts_upd, msg_upd, ing_rows
 
 
+def scan_photo_barcode(photo):
+    if photo is None:
+        return (
+            "Please upload a photo first.",
+            None,
+            [],
+            gr.update(value=[], visible=False),
+            gr.update(value="", visible=False),
+        )
+    code = read_barcode(photo)
+    if not code:
+        return (
+            "No barcode detected in this photo. Use Step 2 below to read the pack with OCR.",
+            None,
+            [],
+            gr.update(value=[], visible=False),
+            gr.update(value="", visible=False),
+        )
+    title, img, nutr_rows, verdicts_upd, msg_upd = check_barcode(code)
+    if not title.startswith("### "):
+        title = f"Detected barcode `{code}`, but {title} Use Step 2 below to read the pack with OCR."
+    else:
+        title = f"{title} (`{code}`)"
+    return title, img, nutr_rows, verdicts_upd, msg_upd
+
+
+def read_pack_photos(front_img, ing_img, nutr_img, lang_choice: str):
+    lang = "latin" if lang_choice == "European languages" else "en"
+    raw_parts = []
+    statuses = []
+
+    claims_selected: list[str] = []
+    if front_img is not None:
+        front_txt, st = ocr_text_with_status(front_img, lang=lang)
+        if st != "ok":
+            statuses.append(f"Front: {st}")
+        if front_txt:
+            raw_parts.append(f"[Front of pack]\n{front_txt}")
+            detected = detect_claims_from_text(front_txt)
+            claims_selected = [CLAIM_LABELS[c] for c in detected if c in CLAIM_LABELS]
+
+    ing_txt = ""
+    if ing_img is not None:
+        ing_txt, st = ocr_text_with_status(ing_img, lang=lang)
+        if st != "ok":
+            statuses.append(f"Ingredients: {st}")
+        if ing_txt:
+            raw_parts.append(f"[Ingredients]\n{ing_txt}")
+
+    nutr = {"sugars": None, "fat": None, "proteins": None, "carbohydrates": None, "energy_kcal": None, "fiber": None}
+    basis_note_upd = gr.update(value="", visible=False)
+    if nutr_img is not None:
+        nutr_txt, st = ocr_text_with_status(nutr_img, lang=lang)
+        if st != "ok":
+            statuses.append(f"Nutrition: {st}")
+        if nutr_txt:
+            raw_parts.append(f"[Nutrition table]\n{nutr_txt}")
+            parsed = parse_nutrition(nutr_txt)
+            nutr = parsed["values"]
+            if parsed["basis"] == "converted_from_serving" and parsed["serving_g"]:
+                sg = f"{parsed['serving_g']:g}"
+                basis_note_upd = gr.update(
+                    value=f"Values converted from per serving ({sg} g) to per 100 g — check before continuing.",
+                    visible=True,
+                )
+
+    if statuses:
+        status_md = "OCR status: " + " | ".join(statuses)
+    elif raw_parts:
+        status_md = "OCR complete. Review or edit the fields below, then click **Check**."
+    else:
+        status_md = "Upload at least one photo above (front, ingredients, or nutrition table)."
+
+    return (
+        status_md,
+        "\n\n".join(raw_parts),
+        claims_selected,
+        ing_txt,
+        nutr["sugars"],
+        nutr["fat"],
+        nutr["proteins"],
+        nutr["carbohydrates"],
+        nutr["energy_kcal"],
+        nutr["fiber"],
+        basis_note_upd,
+    )
+
+
 with gr.Blocks(title="PackProof") as demo:
     gr.Markdown("# PackProof\nCheck nutrition and ingredient claims against EU rules.")
+
     with gr.Tab("Barcode"):
         with gr.Row():
             barcode_in = gr.Textbox(label="Barcode", placeholder="e.g. 3017620422003")
@@ -176,6 +269,96 @@ with gr.Blocks(title="PackProof") as demo:
             check_pasted_label,
             inputs=[ing_in, sugars_in, fat_in, proteins_in, carbs_in, kcal_in, polyols_in, fiber_in, claims_in, drink_in, juice_in],
             outputs=[paste_verdicts_out, paste_msg_out, paste_ing_out],
+        )
+
+    with gr.Tab("Photo"):
+        gr.Markdown("### Step 1: Scan a barcode photo")
+        with gr.Row():
+            photo_barcode_in = gr.Image(type="numpy", label="Upload any photo", height=240)
+            photo_scan_btn = gr.Button("Scan barcode", variant="primary")
+        photo_title_out = gr.Markdown()
+        photo_img_out = gr.Image(label="Product Image", height=220)
+        photo_nutr_out = gr.Dataframe(headers=["Nutrient", "Per 100 g"], interactive=False)
+        photo_barcode_verdicts = gr.Dataframe(
+            headers=["Claim", "Verdict", "Why", "Source"], interactive=False, visible=False,
+        )
+        photo_barcode_msg = gr.Markdown(visible=False)
+        photo_scan_btn.click(
+            scan_photo_barcode, inputs=photo_barcode_in,
+            outputs=[photo_title_out, photo_img_out, photo_nutr_out, photo_barcode_verdicts, photo_barcode_msg],
+        )
+        photo_barcode_in.change(
+            scan_photo_barcode, inputs=photo_barcode_in,
+            outputs=[photo_title_out, photo_img_out, photo_nutr_out, photo_barcode_verdicts, photo_barcode_msg],
+        )
+
+        gr.Markdown("### Step 2: Or read pack photos with OCR (crop each area if needed)")
+        with gr.Row():
+            front_ed = gr.ImageEditor(
+                label="Front of pack (optional)", type="numpy",
+                transforms=("crop",), eraser=False, brush=False, layers=False, height=280,
+            )
+            ing_ed = gr.ImageEditor(
+                label="Ingredients (optional)", type="numpy",
+                transforms=("crop",), eraser=False, brush=False, layers=False, height=280,
+            )
+            nutr_ed = gr.ImageEditor(
+                label="Nutrition table (optional)", type="numpy",
+                transforms=("crop",), eraser=False, brush=False, layers=False, height=280,
+            )
+        with gr.Row():
+            ocr_lang_in = gr.Radio(
+                choices=["English", "European languages"],
+                value="English",
+                label="OCR Language",
+            )
+            read_photos_btn = gr.Button("Read photos", variant="secondary")
+        ocr_status_out = gr.Markdown()
+        with gr.Accordion("Raw OCR text", open=False):
+            raw_ocr_out = gr.Textbox(label="Recognised text", lines=8, interactive=False)
+
+        p_claims_in = gr.CheckboxGroup(choices=list(PASTE_CLAIM_TAGS.keys()), label="Detected claims (editable)")
+        p_ing_in = gr.Textbox(label="Ingredients (editable)", lines=3)
+        with gr.Row():
+            p_sugars_in = gr.Number(value=None, label="Sugars (g/100 g)")
+            p_fat_in = gr.Number(value=None, label="Fat (g/100 g)")
+            p_proteins_in = gr.Number(value=None, label="Proteins (g/100 g)")
+            p_carbs_in = gr.Number(value=None, label="Carbohydrates (g/100 g)")
+        with gr.Row():
+            p_kcal_in = gr.Number(value=None, label="Energy (kcal/100 g)")
+            p_polyols_in = gr.Number(value=None, label="Polyols (g/100 g)")
+            p_fiber_in = gr.Number(value=None, label="Fibre (g/100 g)")
+        p_basis_note_out = gr.Markdown(visible=False)
+        with gr.Row():
+            p_drink_in = gr.Checkbox(label="This is a drink")
+            p_juice_in = gr.Checkbox(label="This is a fruit juice")
+        photo_check_btn = gr.Button("Check", variant="primary")
+        photo_verdicts_out = gr.Dataframe(
+            headers=["Claim", "Verdict", "Why", "Source"], interactive=False,
+        )
+        photo_msg_out = gr.Markdown(visible=False)
+        photo_ing_out = gr.Dataframe(
+            headers=["Pos", "Ingredient", "Class", "Confidence"],
+            interactive=False,
+            label="Detected Ingredients",
+        )
+
+        read_photos_btn.click(
+            read_pack_photos,
+            inputs=[front_ed, ing_ed, nutr_ed, ocr_lang_in],
+            outputs=[
+                ocr_status_out, raw_ocr_out, p_claims_in, p_ing_in,
+                p_sugars_in, p_fat_in, p_proteins_in, p_carbs_in, p_kcal_in, p_fiber_in,
+                p_basis_note_out,
+            ],
+        )
+        photo_check_btn.click(
+            check_pasted_label,
+            inputs=[
+                p_ing_in, p_sugars_in, p_fat_in, p_proteins_in, p_carbs_in,
+                p_kcal_in, p_polyols_in, p_fiber_in, p_claims_in, p_drink_in, p_juice_in,
+            ],
+            outputs=[photo_verdicts_out, photo_msg_out, photo_ing_out],
         )
 
     gr.Markdown(
