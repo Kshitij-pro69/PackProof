@@ -1,6 +1,7 @@
 import pytest
 from src.labellens.claim_detector import detect_claims_from_text
 from src.labellens.nutrition_parser import parse_nutrition
+from src.labellens.ocr import extract_ingredients_section
 
 
 @pytest.mark.parametrize(
@@ -168,3 +169,31 @@ def test_parse_nutrition_hot_tamales_real_ocr():
     assert out["sugars"] == 62.5
     assert out["proteins"] == 0.0
     assert out["salt"] == pytest.approx(0.19, abs=0.01)
+
+
+def test_parse_nutrition_ocr_zero_next_to_digits_and_dot():
+    snippet = """
+    Nutrition per 100g
+    Energy 14O kcal
+    Fat O.5g
+    Carbohydrates 2Og
+    Sugars O.5g
+    Protein 1Og
+    """
+    out = parse_nutrition(snippet)["values"]
+    assert out["energy_kcal"] == 140.0
+    assert out["fat"] == 0.5
+    assert out["carbohydrates"] == 20.0
+    assert out["sugars"] == 0.5
+    assert out["proteins"] == 10.0
+
+
+def test_extract_ingredients_section():
+    full = (
+        "WILD FOREST HONEY. Ingredients: Raw honey, cinnamon. "
+        "Nutritional values per 100g: Energy 304 kcal. Store in a cool dry place."
+    )
+    assert extract_ingredients_section(full) == "Raw honey, cinnamon."
+    assert extract_ingredients_section("Oats, water, salt") == "Oats, water, salt"
+    de = "Bio Hafer. Zutaten: Vollkornhaferflocken, Rosinen. Mindestens haltbar bis Ende."
+    assert extract_ingredients_section(de) == "Vollkornhaferflocken, Rosinen."

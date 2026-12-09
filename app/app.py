@@ -7,18 +7,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.labellens import check_product, fetch_product, to_product_dict
 from src.labellens.barcode import read_barcode
 from src.labellens.claim_detector import detect_claims_from_text
+from src.labellens.nutrient_model import COARSE_CATEGORIES, estimate_nutrients, map_coarse_category
 from src.labellens.nutrition_parser import parse_nutrition
-from src.labellens.ocr import ocr_text_with_status
+from src.labellens.ocr import extract_ingredients_section, ocr_text_with_status
 from src.labellens.tagger import classify_items, split_ingredients
 
 NUTRIENT_ROWS = [
-    ("Energy (kcal)", "energy-kcal_100g"),
-    ("Fat (g)", "fat_100g"),
-    ("Saturated fat (g)", "saturated-fat_100g"),
-    ("Carbohydrates (g)", "carbohydrates_100g"),
-    ("Sugars (g)", "sugars_100g"),
-    ("Proteins (g)", "proteins_100g"),
-    ("Salt (g)", "salt_100g"),
+    ("Energy (kcal)", "energy-kcal_100g", "energy_kcal"),
+    ("Fat (g)", "fat_100g", "fat"),
+    ("Saturated fat (g)", "saturated-fat_100g", None),
+    ("Carbohydrates (g)", "carbohydrates_100g", None),
+    ("Sugars (g)", "sugars_100g", "sugars"),
+    ("Proteins (g)", "proteins_100g", "proteins"),
+    ("Salt (g)", "salt_100g", None),
 ]
 CLAIM_LABELS = {
     "no_added_sugar": "No added sugar",
@@ -82,6 +83,18 @@ def format_verdicts(verdicts: list[dict], labels_tags: list[str] | None = None):
     return gr.update(value=rows, visible=True), gr.update(value="", visible=False)
 
 
+def _build_nutrient_table(label_values: dict, estimates: dict[str, float]) -> list[list]:
+    rows = []
+    for label, api_key, est_key in NUTRIENT_ROWS:
+        val = label_values.get(api_key)
+        if val is not None:
+            rows.append([label, val, "—"])
+        else:
+            est = estimates.get(est_key) if est_key else None
+            rows.append([label, "—", f"~{est:.1f}" if est is not None else "—"])
+    return rows
+
+
 def check_barcode(barcode: str):
     data, err = fetch_product(barcode)
     if err:
@@ -90,29 +103,47 @@ def check_barcode(barcode: str):
     name = product.get("product_name") or product.get("product_name_en") or "Unknown product"
     image_url = product.get("image_front_url") or product.get("image_url")
     nutr = product.get("nutriments") or {}
-    nutr_rows = [
-        [label, nutr.get(key) if nutr.get(key) is not None else "—"]
-        for label, key in NUTRIENT_ROWS
-    ]
     pdict = to_product_dict(data)
+    cat = map_coarse_category(pdict["categories_tags"])
+    pdict["coarse_category"] = cat
+
+    needs_est = any(pdict.get(k) is None for k in ("sugars", "fat", "proteins", "energy_kcal"))
+    estimates = (
+        estimate_nutrients(pdict["ingredients_text"], coarse_category=cat, is_beverage=pdict["is_beverage"])
+        if needs_est and pdict["ingredients_text"]
+        else {}
+    )
+    pdict["estimated_nutrients"] = estimates
+
+    nutr_rows = _build_nutrient_table(nutr, estimates)
     verdicts_upd, msg_upd = format_verdicts(check_product(pdict), pdict["labels_tags"])
     return f"### {name}", image_url, nutr_rows, verdicts_upd, msg_upd
 
 
 def check_pasted_label(
     ingredients_text: str, sugars, fat, proteins, carbohydrates, energy_kcal, polyols, fiber,
-    selected_claims: list[str], is_drink: bool, is_juice: bool,
+    selected_claims: list[str], is_drink: bool, is_juice: bool, coarse_category: str = "other",
 ):
     categories = []
     if is_drink:
         categories.append("en:beverages")
     if is_juice:
         categories.append("en:fruit-juices")
+
+    cat = coarse_category or "other"
+    needs_est = any(v is None for v in (sugars, fat, proteins, energy_kcal))
+    estimates = (
+        estimate_nutrients(ingredients_text or "", coarse_category=cat, is_beverage=bool(is_drink))
+        if needs_est and (ingredients_text or "").strip()
+        else {}
+    )
+
     product = {
         "labels_tags": [PASTE_CLAIM_TAGS[c] for c in (selected_claims or []) if c in PASTE_CLAIM_TAGS],
         "ingredients_tags": [],
         "ingredients_text": ingredients_text or "",
         "categories_tags": categories,
+        "coarse_category": cat,
         "is_beverage": bool(is_drink),
         "region": "other",
         "sugars": sugars,
@@ -122,11 +153,24 @@ def check_pasted_label(
         "energy_kcal": energy_kcal,
         "polyols": polyols,
         "fiber": fiber,
+        "estimated_nutrients": estimates,
     }
     verdicts_upd, msg_upd = format_verdicts(check_product(product), product["labels_tags"])
     tagged = classify_items(split_ingredients(ingredients_text or ""))
     ing_rows = [[it["position"], it["text"], it["label"], f"{it['confidence']:.2f}"] for it in tagged]
-    return verdicts_upd, msg_upd, ing_rows
+    nutr_rows = _build_nutrient_table(
+        {
+            "energy-kcal_100g": energy_kcal,
+            "fat_100g": fat,
+            "saturated-fat_100g": None,
+            "carbohydrates_100g": carbohydrates,
+            "sugars_100g": sugars,
+            "proteins_100g": proteins,
+            "salt_100g": None,
+        },
+        estimates,
+    )
+    return verdicts_upd, msg_upd, nutr_rows, ing_rows
 
 
 def scan_photo_barcode(photo):
@@ -172,11 +216,12 @@ def read_pack_photos(front_img, ing_img, nutr_img, lang_choice: str):
 
     ing_txt = ""
     if ing_img is not None:
-        ing_txt, st = ocr_text_with_status(ing_img, lang=lang)
+        raw_ing_txt, st = ocr_text_with_status(ing_img, lang=lang)
         if st != "ok":
             statuses.append(f"Ingredients: {st}")
-        if ing_txt:
-            raw_parts.append(f"[Ingredients]\n{ing_txt}")
+        if raw_ing_txt:
+            raw_parts.append(f"[Ingredients]\n{raw_ing_txt}")
+            ing_txt = extract_ingredients_section(raw_ing_txt)
 
     nutr = {"sugars": None, "fat": None, "proteins": None, "carbohydrates": None, "energy_kcal": None, "fiber": None}
     basis_note_upd = gr.update(value="", visible=False)
@@ -226,7 +271,9 @@ with gr.Blocks(title="PackProof") as demo:
             check_btn = gr.Button("Check", variant="primary")
         title_out = gr.Markdown()
         img_out = gr.Image(label="Front Image", height=240)
-        nutr_out = gr.Dataframe(headers=["Nutrient", "Per 100 g"], interactive=False)
+        nutr_out = gr.Dataframe(
+            headers=["Nutrient", "Per 100 g", "Estimate (not from label)"], interactive=False,
+        )
         barcode_verdicts_out = gr.Dataframe(
             headers=["Claim", "Verdict", "Why", "Source"], interactive=False,
         )
@@ -255,11 +302,17 @@ with gr.Blocks(title="PackProof") as demo:
         with gr.Row():
             drink_in = gr.Checkbox(label="This is a drink")
             juice_in = gr.Checkbox(label="This is a fruit juice")
+            cat_in = gr.Dropdown(choices=COARSE_CATEGORIES, value="other", label="Product type (optional)")
         paste_btn = gr.Button("Check label", variant="primary")
         paste_verdicts_out = gr.Dataframe(
             headers=["Claim", "Verdict", "Why", "Source"], interactive=False,
         )
         paste_msg_out = gr.Markdown(visible=False)
+        paste_nutr_out = gr.Dataframe(
+            headers=["Nutrient", "Per 100 g", "Estimate (not from label)"],
+            interactive=False,
+            label="Nutrients",
+        )
         paste_ing_out = gr.Dataframe(
             headers=["Pos", "Ingredient", "Class", "Confidence"],
             interactive=False,
@@ -267,8 +320,8 @@ with gr.Blocks(title="PackProof") as demo:
         )
         paste_btn.click(
             check_pasted_label,
-            inputs=[ing_in, sugars_in, fat_in, proteins_in, carbs_in, kcal_in, polyols_in, fiber_in, claims_in, drink_in, juice_in],
-            outputs=[paste_verdicts_out, paste_msg_out, paste_ing_out],
+            inputs=[ing_in, sugars_in, fat_in, proteins_in, carbs_in, kcal_in, polyols_in, fiber_in, claims_in, drink_in, juice_in, cat_in],
+            outputs=[paste_verdicts_out, paste_msg_out, paste_nutr_out, paste_ing_out],
         )
 
     with gr.Tab("Photo"):
@@ -278,7 +331,9 @@ with gr.Blocks(title="PackProof") as demo:
             photo_scan_btn = gr.Button("Scan barcode", variant="primary")
         photo_title_out = gr.Markdown()
         photo_img_out = gr.Image(label="Product Image", height=220)
-        photo_nutr_out = gr.Dataframe(headers=["Nutrient", "Per 100 g"], interactive=False)
+        photo_nutr_out = gr.Dataframe(
+            headers=["Nutrient", "Per 100 g", "Estimate (not from label)"], interactive=False,
+        )
         photo_barcode_verdicts = gr.Dataframe(
             headers=["Claim", "Verdict", "Why", "Source"], interactive=False, visible=False,
         )
@@ -332,11 +387,17 @@ with gr.Blocks(title="PackProof") as demo:
         with gr.Row():
             p_drink_in = gr.Checkbox(label="This is a drink")
             p_juice_in = gr.Checkbox(label="This is a fruit juice")
+            p_cat_in = gr.Dropdown(choices=COARSE_CATEGORIES, value="other", label="Product type (optional)")
         photo_check_btn = gr.Button("Check", variant="primary")
         photo_verdicts_out = gr.Dataframe(
             headers=["Claim", "Verdict", "Why", "Source"], interactive=False,
         )
         photo_msg_out = gr.Markdown(visible=False)
+        photo_est_nutr_out = gr.Dataframe(
+            headers=["Nutrient", "Per 100 g", "Estimate (not from label)"],
+            interactive=False,
+            label="Nutrients",
+        )
         photo_ing_out = gr.Dataframe(
             headers=["Pos", "Ingredient", "Class", "Confidence"],
             interactive=False,
@@ -344,6 +405,9 @@ with gr.Blocks(title="PackProof") as demo:
         )
 
         read_photos_btn.click(
+            lambda: "Reading photos… (about 10 seconds)",
+            outputs=ocr_status_out,
+        ).then(
             read_pack_photos,
             inputs=[front_ed, ing_ed, nutr_ed, ocr_lang_in],
             outputs=[
@@ -356,9 +420,9 @@ with gr.Blocks(title="PackProof") as demo:
             check_pasted_label,
             inputs=[
                 p_ing_in, p_sugars_in, p_fat_in, p_proteins_in, p_carbs_in,
-                p_kcal_in, p_polyols_in, p_fiber_in, p_claims_in, p_drink_in, p_juice_in,
+                p_kcal_in, p_polyols_in, p_fiber_in, p_claims_in, p_drink_in, p_juice_in, p_cat_in,
             ],
-            outputs=[photo_verdicts_out, photo_msg_out, photo_ing_out],
+            outputs=[photo_verdicts_out, photo_msg_out, photo_est_nutr_out, photo_ing_out],
         )
 
     gr.Markdown(

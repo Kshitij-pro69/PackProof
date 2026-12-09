@@ -250,24 +250,52 @@ def _check_wholegrain(product: dict, classifier=None) -> dict:
     return {"claim": "wholegrain", "verdict": "matches", "rule": rule, "evidence": f"{first} (keyword)", "source": WHOLEGRAIN_SOURCE}
 
 
-def _check_numeric(claim: str, product: dict, energy_err: str | None) -> dict:
+def _get_estimates(product: dict, cache: dict) -> dict[str, float]:
+    if "estimates" in cache:
+        return cache["estimates"]
+    if isinstance(product.get("estimated_nutrients"), dict):
+        cache["estimates"] = product["estimated_nutrients"]
+        return cache["estimates"]
+
+    text = clean_ingredients(product.get("ingredients_text") or "")
+    if not text:
+        cache["estimates"] = {}
+        return {}
+    try:
+        from .nutrient_model import estimate_nutrients, map_coarse_category
+    except ImportError:
+        cache["estimates"] = {}
+        return {}
+
+    cat = product.get("coarse_category") or map_coarse_category(product.get("categories_tags"))
+    cache["estimates"] = estimate_nutrients(text, coarse_category=cat, is_beverage=bool(product.get("is_beverage")))
+    return cache["estimates"]
+
+
+def _check_numeric(claim: str, product: dict, energy_err: str | None, est_cache: dict) -> dict:
     is_bev = bool(product.get("is_beverage"))
     sugars, fat = product.get("sugars"), product.get("fat")
     proteins, kcal = product.get("proteins"), product.get("energy_kcal")
 
     limits = {
-        "low_sugar": (sugars, 2.5 if is_bev else 5.0, "sugars <= {lim} g/100 g"),
-        "sugar_free": (sugars, 0.5, "sugars <= {lim} g/100 g"),
-        "low_fat": (fat, 1.5 if is_bev else 3.0, "fat <= {lim} g/100 g"),
-        "fat_free": (fat, 0.5, "fat <= {lim} g/100 g"),
+        "low_sugar": ("sugars", sugars, 2.5 if is_bev else 5.0, "sugars <= {lim} g/100 g"),
+        "sugar_free": ("sugars", sugars, 0.5, "sugars <= {lim} g/100 g"),
+        "low_fat": ("fat", fat, 1.5 if is_bev else 3.0, "fat <= {lim} g/100 g"),
+        "fat_free": ("fat", fat, 0.5, "fat <= {lim} g/100 g"),
     }
     if claim in limits:
-        val, lim, tmpl = limits[claim]
+        nutr_key, val, lim, tmpl = limits[claim]
         rule = tmpl.format(lim=lim)
         if energy_err:
             v, ev = "inconsistent_data", energy_err
         elif val is None:
-            v, ev = "cannot_check", "Missing nutrient value"
+            v = "cannot_check"
+            est_val = _get_estimates(product, est_cache).get(nutr_key)
+            if est_val is not None:
+                status = "likely within the limit" if est_val <= lim else "likely above the limit"
+                ev = f"Estimated from ingredients: ~{est_val:.1f} g/100 g (not from the label) — {status}."
+            else:
+                ev = "Missing nutrient value"
         else:
             v, ev = ("matches" if val <= lim else "does_not_match"), f"{val} g/100 g"
     else:
@@ -276,7 +304,19 @@ def _check_numeric(claim: str, product: dict, energy_err: str | None) -> dict:
         if energy_err:
             v, ev = "inconsistent_data", energy_err
         elif proteins is None or kcal is None or kcal <= 0:
-            v, ev = "cannot_check", "Missing protein or energy_kcal"
+            v = "cannot_check"
+            est = _get_estimates(product, est_cache)
+            p_use = proteins if proteins is not None else est.get("proteins")
+            k_use = kcal if (kcal is not None and kcal > 0) else est.get("energy_kcal")
+            if p_use is not None and k_use is not None and k_use > 0:
+                ratio = (p_use * 4.0) / k_use
+                status = "likely within the limit" if ratio >= thresh else "likely below the limit"
+                ev = (
+                    f"Estimated from ingredients: ~{p_use:.1f} g/100 g protein, "
+                    f"~{k_use:.0f} kcal/100 g (not from the label) — {status}."
+                )
+            else:
+                ev = "Missing protein or energy_kcal"
         else:
             ratio = (proteins * 4.0) / kcal
             v, ev = ("matches" if ratio >= thresh else "does_not_match"), f"ratio {ratio:.2f}"
@@ -289,6 +329,7 @@ def _check_numeric(claim: str, product: dict, energy_err: str | None) -> dict:
 def check_product(product: dict, classifier=None) -> list[dict]:
     detected = detect_claims(product.get("labels_tags"))
     energy_err = _has_inconsistent_energy(product)
+    est_cache: dict = {}
     results = []
 
     for claim in detected["claims"]:
@@ -297,7 +338,7 @@ def check_product(product: dict, classifier=None) -> list[dict]:
         elif claim == "wholegrain":
             results.append(_check_wholegrain(product, classifier=classifier))
         else:
-            results.append(_check_numeric(claim, product, energy_err))
+            results.append(_check_numeric(claim, product, energy_err, est_cache))
 
     for comp in detected["comparative"]:
         results.append({

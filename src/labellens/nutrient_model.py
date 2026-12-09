@@ -1,8 +1,14 @@
+from pathlib import Path
 import numpy as np
+import pandas as pd
 from scipy import sparse
 from sklearn.feature_extraction.text import HashingVectorizer
 
 from .ingredient_classes import id_to_class
+
+MODEL_DIR = Path(__file__).resolve().parents[2] / "models" / "nutrient"
+TARGETS = ("sugars", "fat", "proteins", "energy_kcal")
+_MODEL_STATE: dict = {"loaded": False, "models": {}}
 
 NON_OTHER_CLASSES = [
     "added_sugar",
@@ -132,3 +138,75 @@ def feature_name_at(idx: int) -> str:
     if idx < N_HASH_FEATURES:
         return "text_ngram"
     return STRUCTURED_FEATURE_NAMES[idx - N_HASH_FEATURES]
+
+
+def _load_models() -> dict:
+    if _MODEL_STATE["loaded"]:
+        return _MODEL_STATE["models"]
+    _MODEL_STATE["loaded"] = True
+
+    try:
+        import lightgbm as lgb
+    except ImportError:
+        return {}
+
+    models = {}
+    for target in TARGETS:
+        path = MODEL_DIR / f"{target}.txt"
+        if path.exists():
+            models[target] = lgb.Booster(model_file=str(path))
+    _MODEL_STATE["models"] = models
+    return models
+
+
+def _features_from_tagged(tagged: list[dict]) -> dict[str, int]:
+    feats: dict[str, int] = {}
+    for cls in NON_OTHER_CLASSES:
+        feats[f"has_{cls}"] = 0
+        feats[f"pos_{cls}"] = 0
+        feats[f"cnt_{cls}"] = 0
+
+    for it in tagged:
+        cls = it.get("label", "other")
+        if cls not in NON_OTHER_CLASSES:
+            continue
+        pos = int(it.get("position", 1))
+        feats[f"has_{cls}"] = 1
+        if feats[f"pos_{cls}"] == 0 or pos < feats[f"pos_{cls}"]:
+            feats[f"pos_{cls}"] = pos
+        feats[f"cnt_{cls}"] += 1
+
+    feats["n_ingredients"] = max((int(it.get("position", 0)) for it in tagged), default=0)
+    return feats
+
+
+def estimate_nutrients(
+    ingredients_text: str,
+    coarse_category: str = "other",
+    is_beverage: bool = False,
+) -> dict[str, float]:
+    text = (ingredients_text or "").strip()
+    if not text:
+        return {}
+    models = _load_models()
+    if not models:
+        return {}
+
+    from .tagger import classify_items, split_ingredients
+
+    tagged = classify_items(split_ingredients(text))
+    row = _features_from_tagged(tagged)
+    cat = coarse_category if coarse_category in COARSE_CATEGORIES else "other"
+    row.update({
+        "ingredients_text": text,
+        "is_beverage": bool(is_beverage),
+        "coarse_category": cat,
+    })
+    X = build_features(pd.DataFrame([row]))
+
+    out: dict[str, float] = {}
+    for target, booster in models.items():
+        hi = 900.0 if target == "energy_kcal" else 100.0
+        val = float(np.clip(booster.predict(X)[0], 0.0, hi))
+        out[target] = round(val, 1)
+    return out

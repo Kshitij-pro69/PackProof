@@ -10,7 +10,10 @@ _SERVING_NUM_RE = re.compile(r"\(?\s*(\d+(?:[.,]\d+)?)\s*(?:g|ml)\b")
 _SERVING_LINE_RE = re.compile(
     r"(?:s?erving\s+size|per\s+serving|par\s+portion|pro\s+portion|por\s+porcion|\bportion\b)"
 )
-_OCR_ZERO_RE = re.compile(r"(?<![a-z0-9])o(?=\s*(?:mg|g|kcal|kj|%|[.,]\d))")
+# Convert OCR O/o to 0 when next to a digit or directly before g, mg, kcal, kj, % or .
+_OCR_ZERO_UNIT_RE = re.compile(r"(?<![a-z])o(?=\s*(?:mg|g|kcal|kj)\b|\s*%|\.)")
+_OCR_ZERO_AFTER_DIGIT_RE = re.compile(r"(?<=\d)o(?=$|[^a-z]|(?:mg|g|kcal|kj)\b)")
+_OCR_ZERO_BEFORE_DIGIT_RE = re.compile(r"(?<![a-z])o(?=\d)")
 
 _SAT_OR_TRANS_RE = re.compile(
     r"saturat|satures?|gesattigt|saturadas?|saturi|verzadigd|\btrans\b|from\s+fat"
@@ -79,7 +82,11 @@ _FUZZY_LABELS: list[tuple[str, list[str]]] = [
 def _norm(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text or "")
     plain = "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
-    return _OCR_ZERO_RE.sub("0", plain)
+    for _ in range(2):
+        plain = _OCR_ZERO_UNIT_RE.sub("0", plain)
+        plain = _OCR_ZERO_AFTER_DIGIT_RE.sub("0", plain)
+        plain = _OCR_ZERO_BEFORE_DIGIT_RE.sub("0", plain)
+    return plain
 
 
 def _to_float(raw: str) -> float:

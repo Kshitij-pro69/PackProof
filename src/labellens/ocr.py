@@ -4,9 +4,23 @@ os.environ.setdefault("FLAGS_use_mkldnn", "0")
 os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
 from pathlib import Path
+import re
 import numpy as np
 
 DEFAULT_MODEL_SIZE = os.environ.get("PACKPROOF_OCR_MODEL_SIZE", "mobile")
+
+_ING_START_RE = re.compile(
+    r"(?<!\w)(?:ingredients|ingr[eé]dients|ingredientes|ingredienti|zutaten|"
+    r"ingredi[eë]nten|sk[lł]adniki|ingredienser|sastojci|सामग्री)\s*:?\s*",
+    re.IGNORECASE,
+)
+_ING_STOP_RE = re.compile(
+    r"(?<!\w)(?:nutritional|nutrition|valeurs\s+nutritionnelles|n[aä]hrwert|"
+    r"informaci[oó]n\s+nutricional|valori\s+nutrizionali|store|conserver|"
+    r"conservare|aufbewahren|net\b|best\s+before|[aà]\s+consommer|mindestens|"
+    r"allergen|manufactured|packed)",
+    re.IGNORECASE,
+)
 
 _OCR_CACHE: dict[tuple[str, str], object] = {}
 _OCR_ERRORS: dict[tuple[str, str], str] = {}
@@ -43,6 +57,15 @@ def _preprocess_for_ocr(arr: np.ndarray) -> np.ndarray:
     if w > 0 and w < 1000:
         scale = 1000.0 / w
         gray = cv2.resize(gray, (1000, max(1, int(round(h * scale)))), interpolation=cv2.INTER_CUBIC)
+    h, w = gray.shape[:2]
+    longest = max(h, w)
+    if longest > 1600:
+        scale = 1600.0 / longest
+        gray = cv2.resize(
+            gray,
+            (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
     denoised = cv2.bilateralFilter(gray, d=5, sigmaColor=50, sigmaSpace=50)
     return cv2.cvtColor(denoised, cv2.COLOR_GRAY2BGR)
 
@@ -197,3 +220,17 @@ def ocr_text_with_status(image, lang: str = "en", model_size: str = DEFAULT_MODE
 def ocr_text(image, lang: str = "en", model_size: str = DEFAULT_MODEL_SIZE) -> str:
     text, _ = ocr_text_with_status(image, lang=lang, model_size=model_size)
     return text
+
+
+def extract_ingredients_section(text: str) -> str:
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    m_start = _ING_START_RE.search(raw)
+    if not m_start:
+        return raw
+    tail = raw[m_start.end() :]
+    m_stop = _ING_STOP_RE.search(tail)
+    end = min(m_stop.start(), 400) if m_stop else 400
+    section = tail[:end].strip(" \t\r\n:;-–—")
+    return section if section else raw

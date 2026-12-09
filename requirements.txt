@@ -8,3 +8,7 @@ paddlepaddle
 zxing-cpp
 opencv-python-headless
 rapidfuzz
+lightgbm
+scikit-learn
+scipy
+pandas
